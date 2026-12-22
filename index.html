@@ -1,0 +1,651 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>MAGNETIC FIELD 3D — Multi-Touch Particle Powers</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{width:100%;height:100%;overflow:hidden;background:#03040a;color:#e8eaf2;
+    font-family:"Segoe UI",system-ui,-apple-system,Arial,sans-serif;
+    -webkit-user-select:none;user-select:none;touch-action:none;-webkit-tap-highlight-color:transparent}
+  #scene{position:fixed;inset:0;display:block;cursor:crosshair;touch-action:none}
+  .vignette{position:fixed;inset:0;pointer-events:none;z-index:2;
+    background:radial-gradient(ellipse at center,transparent 40%,rgba(0,0,0,.82) 100%)}
+  header{position:fixed;top:0;left:0;right:0;padding:20px 24px;pointer-events:none;z-index:5;
+    display:flex;justify-content:space-between;align-items:flex-start;gap:14px}
+  h1{font-size:clamp(19px,4vw,36px);font-weight:800;letter-spacing:.32em;
+    background:linear-gradient(90deg,#f5f7ff,#ffb199 55%,#ff4d2e);
+    -webkit-background-clip:text;background-clip:text;color:transparent}
+  .sub{margin-top:6px;font-size:11px;letter-spacing:.27em;color:#9aa3b8;text-transform:uppercase}
+  #status{font-size:11px;letter-spacing:.13em;text-transform:uppercase;color:#ffb199;white-space:nowrap;
+    border:1px solid rgba(255,120,80,.35);padding:8px 13px;border-radius:999px;background:rgba(10,10,18,.55)}
+  #ui{position:fixed;left:0;right:0;bottom:0;z-index:6;padding:16px 18px calc(16px + env(safe-area-inset-bottom));
+    display:flex;flex-direction:column;align-items:center;gap:11px;pointer-events:none}
+  .btns{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;pointer-events:auto}
+  button{font:inherit;font-size:13px;font-weight:700;letter-spacing:.08em;color:#fff;cursor:pointer;
+    background:linear-gradient(135deg,rgba(255,77,46,.9),rgba(255,140,40,.85));
+    border:1px solid rgba(255,180,140,.6);border-radius:999px;padding:11px 20px;
+    box-shadow:0 0 22px rgba(255,90,40,.35);transition:transform .15s,box-shadow .15s}
+  button:hover{transform:translateY(-1px);box-shadow:0 0 30px rgba(255,90,40,.55)}
+  button.ghost{background:rgba(14,16,28,.7);border-color:rgba(150,170,255,.4);box-shadow:none;color:#cdd8ff}
+  button.on{background:linear-gradient(135deg,rgba(40,140,255,.9),rgba(90,220,255,.8))}
+  .chips{display:flex;gap:7px;flex-wrap:wrap;justify-content:center;max-width:920px}
+  .chip{font-size:11px;letter-spacing:.05em;color:#c6cddd;background:rgba(12,14,24,.62);
+    border:1px solid rgba(255,255,255,.13);border-radius:999px;padding:6px 11px}
+  .chip b{color:#ffb199}
+  #cam{position:fixed;right:16px;top:86px;width:132px;border-radius:14px;z-index:6;display:none;
+    transform:scaleX(-1);border:1px solid rgba(255,150,110,.5);box-shadow:0 0 24px rgba(255,90,40,.35);opacity:.92}
+  #fallback{position:fixed;inset:auto 16px 118px 16px;z-index:7;display:none;text-align:center;
+    color:#ffd9c9;font-size:13px;background:rgba(30,10,8,.72);border:1px solid rgba(255,120,80,.4);
+    border-radius:14px;padding:12px 16px}
+  @media(max-width:640px){#status{display:none}header{padding:16px 18px}#cam{width:96px;top:74px}}
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<div class="vignette"></div>
+<header>
+  <div><h1>MAGNETIC FIELD 3D</h1><div class="sub">True 3D &middot; multi-touch &middot; hand-controlled metal</div></div>
+  <div id="status">Idle 3D field</div>
+</header>
+<video id="cam" playsinline muted></video>
+<div id="fallback"></div>
+<div id="ui">
+  <div class="btns">
+    <button id="camBtn">&#9995; Allow camera for hand control</button>
+    <button id="soundBtn" class="ghost">&#128263; Sound + tilt off</button>
+  </div>
+  <div class="chips" id="chips">
+    <span class="chip"><b>Touch / drag</b> 3D magnetic pole</span>
+    <span class="chip"><b>Many fingers</b> 3D field web</span>
+    <span class="chip"><b>Hold</b> charge &middot; <b>release</b> explode</span>
+    <span class="chip"><b>Pinch / spread</b> field strength</span>
+    <span class="chip"><b>Two-finger drag</b> orbit camera</span>
+    <span class="chip"><b>Double-tap</b> shockwave</span>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function(){
+"use strict";
+var canvas=document.getElementById('scene'), statusEl=document.getElementById('status');
+var W=innerWidth,H=innerHeight,A=W/H,DPR=Math.min(devicePixelRatio||1,1.75);
+var isMobile=Math.min(W,H)<640;
+var N=isMobile?3500:7500;
+var HALF_H=270;                 // world half-height at z=0
+var CAM_R=560, FOV=55;
+
+/* ---------- particle state (true 3D volume) ---------- */
+var px=new Float32Array(N),py=new Float32Array(N),pz=new Float32Array(N),
+    vx=new Float32Array(N),vy=new Float32Array(N),vz=new Float32Array(N),
+    en=new Float32Array(N),seed=new Float32Array(N);
+for(var i=0;i<N;i++){
+  // ellipsoid cloud, z spread +-180
+  var u=Math.random()*2-1, th=Math.random()*6.283, rr=Math.cbrt(Math.random());
+  var s=Math.sqrt(1-u*u);
+  px[i]=Math.cos(th)*s*rr*HALF_H*A*0.85;
+  py[i]=u*rr*HALF_H*0.92;
+  pz[i]=Math.sin(th)*s*rr*180;
+  seed[i]=Math.random();
+}
+var poles=new Map(), poleSeq=0, pulses=[], rings=[];
+var fieldStrength=1, pinchBase=null, lastTap={t:0,x:0,y:0};
+var hands=[], handCharge=0, wasFist=false, camOn=false;
+var POLE_COLORS=[0xff5a2e,0x3fa9ff,0xffb02e,0x7c5cff,0x2effc4,0xff2e88];
+var POLE_Z=[70,-70,0,120,-120,35];   // per-pole depth cycle
+function setStatus(s){statusEl.textContent=s;}
+
+/* camera orbit state */
+var orbitAz=0,orbitPol=0,orbitAzT=0,orbitPolT=0,dolly=0,dollyT=0;
+var tiltAz=0,tiltPol=0,tiltOn=false;
+
+/* ---------- audio (synthesized, off by default) ---------- */
+var AC=null,humOsc=null,humGain=null,soundOn=false;
+function initAudio(){if(AC)return;try{AC=new (window.AudioContext||window.webkitAudioContext)();
+  humOsc=AC.createOscillator();humOsc.type='sawtooth';humOsc.frequency.value=52;
+  var f=AC.createBiquadFilter();f.type='lowpass';f.frequency.value=220;
+  humGain=AC.createGain();humGain.gain.value=0;
+  humOsc.connect(f);f.connect(humGain);humGain.connect(AC.destination);humOsc.start();}catch(e){}}
+function zap(power){if(!soundOn||!AC)return;var d=0.35,buf=AC.createBuffer(1,AC.sampleRate*d,AC.sampleRate),
+  ch=buf.getChannelData(0);for(var j=0;j<ch.length;j++)ch[j]=(Math.random()*2-1)*Math.pow(1-j/ch.length,2);
+  var s=AC.createBufferSource();s.buffer=buf;var f=AC.createBiquadFilter();f.type='bandpass';
+  f.frequency.setValueAtTime(2400,AC.currentTime);f.frequency.exponentialRampToValueAtTime(180,AC.currentTime+d);
+  var g=AC.createGain();g.gain.value=Math.min(0.5,0.15+power*0.35);
+  s.connect(f);f.connect(g);g.connect(AC.destination);s.start();}
+
+/* ---------- three.js setup ---------- */
+var renderer,scene,camera,points,posAttr,enAttr,lineGeo,linePos,lineCol,lineBase,spriteTex;
+var poleSprites=[],ringPool=[],torusPool=[],shellPool=[];
+var MAXSEG=12000;
+function makeGlowTexture(){var c=document.createElement('canvas');c.width=c.height=128;
+  var g=c.getContext('2d'),gr=g.createRadialGradient(64,64,0,64,64,64);
+  gr.addColorStop(0,'rgba(255,255,255,1)');gr.addColorStop(0.25,'rgba(255,255,255,.55)');
+  gr.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=gr;g.fillRect(0,0,128,128);
+  return new THREE.CanvasTexture(c);}
+function initThree(){
+  renderer=new THREE.WebGLRenderer({canvas:canvas,antialias:false,powerPreference:'high-performance',
+    preserveDrawingBuffer:true});
+  renderer.setPixelRatio(DPR);renderer.setSize(W,H);renderer.autoClear=false;
+  renderer.setClearColor(0x03040a,1);
+  scene=new THREE.Scene();
+  scene.fog=new THREE.FogExp2(0x03040a,0.00055);
+  camera=new THREE.PerspectiveCamera(FOV,A,1,4000);
+  camera.position.set(0,40,CAM_R);scene.add(camera);
+  // trail fade quad glued to camera
+  var fh=2*Math.tan(FOV*Math.PI/360)*12;
+  var fade=new THREE.Mesh(new THREE.PlaneGeometry(fh*2.4,fh*1.4),
+    new THREE.MeshBasicMaterial({color:0x03040a,transparent:true,opacity:0.30,
+      depthTest:false,depthWrite:false}));
+  fade.position.z=-12;fade.renderOrder=-10;camera.add(fade);
+
+  /* deep background: starfield layers + nebula sprites + floor grid */
+  var starN=1700,starPos=new Float32Array(starN*3),starSize=new Float32Array(starN);
+  for(var s=0;s<starN;s++){
+    starPos[s*3]=(Math.random()-0.5)*2600;
+    starPos[s*3+1]=(Math.random()-0.5)*1600;
+    starPos[s*3+2]=-250-Math.random()*1100;      // deep z layers
+    starSize[s]=0.8+Math.random()*2.6;
+  }
+  var starGeo=new THREE.BufferGeometry();
+  starGeo.setAttribute('position',new THREE.BufferAttribute(starPos,3));
+  starGeo.setAttribute('aSize',new THREE.BufferAttribute(starSize,1));
+  var stars=new THREE.Points(starGeo,new THREE.ShaderMaterial({
+    transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,
+    uniforms:{uScale:{value:H*DPR}},
+    vertexShader:'attribute float aSize;uniform float uScale;varying float vD;'+
+      'void main(){vec4 mv=modelViewMatrix*vec4(position,1.0);vD=clamp(-mv.z/1500.0,0.0,1.0);'+
+      'gl_PointSize=aSize*uScale*0.55/max(1.0,-mv.z);gl_Position=projectionMatrix*mv;}',
+    fragmentShader:'varying float vD;void main(){vec2 c=gl_PointCoord-0.5;'+
+      'float a=smoothstep(0.5,0.05,length(c));'+
+      'vec3 col=mix(vec3(0.75,0.82,1.0),vec3(0.25,0.35,0.7),vD);'+
+      'gl_FragColor=vec4(col,a*(0.75-vD*0.5));}'}));
+  stars.frustumCulled=false;stars.renderOrder=-5;scene.add(stars);
+  spriteTex=makeGlowTexture();
+  [[-420,180,-700,900,0x2a1a5e],[480,-160,-850,1050,0x4a1408],[60,320,-950,800,0x0a2a4a]]
+  .forEach(function(n){var sp=new THREE.Sprite(new THREE.SpriteMaterial({map:spriteTex,
+    color:n[4],transparent:true,opacity:0.30,blending:THREE.AdditiveBlending,depthWrite:false}));
+    sp.position.set(n[0],n[1],n[2]);sp.scale.set(n[3],n[3]*0.7,1);sp.renderOrder=-6;scene.add(sp);});
+  var grid=new THREE.GridHelper(2400,40,0x3355aa,0x1a2440);
+  grid.position.set(0,-340,-160);
+  grid.material.transparent=true;grid.material.opacity=0.20;grid.renderOrder=-4;scene.add(grid);
+  var grid2=new THREE.GridHelper(2400,40,0x662211,0x2a1410);
+  grid2.position.set(0,380,-260);grid2.rotation.x=Math.PI;
+  grid2.material.transparent=true;grid2.material.opacity=0.10;grid2.renderOrder=-4;scene.add(grid2);
+
+  /* main particles — depth-attenuated shader */
+  var geo=new THREE.BufferGeometry();
+  posAttr=new THREE.BufferAttribute(new Float32Array(N*3),3);
+  enAttr=new THREE.BufferAttribute(en,1);
+  var sizeAttr=new THREE.BufferAttribute(new Float32Array(N),1);
+  for(var j=0;j<N;j++)sizeAttr.array[j]=1.1+Math.random()*2.6;
+  geo.setAttribute('position',posAttr);geo.setAttribute('aEnergy',enAttr);
+  geo.setAttribute('aSize',sizeAttr);
+  var mat=new THREE.ShaderMaterial({transparent:true,depthWrite:false,depthTest:false,
+    blending:THREE.AdditiveBlending,
+    uniforms:{uScale:{value:H*DPR}},
+    vertexShader:'attribute float aEnergy;attribute float aSize;varying float vE;varying float vD;'+
+      'uniform float uScale;void main(){vE=aEnergy;'+
+      'vec4 mv=modelViewMatrix*vec4(position,1.0);float dist=max(1.0,-mv.z);'+
+      'vD=clamp((dist-300.0)/650.0,0.0,1.0);'+              // 0 near, 1 far
+      'gl_PointSize=aSize*(1.0+aEnergy*2.2)*uScale*0.34/dist;'+ // near bigger
+      'gl_Position=projectionMatrix*mv;}',
+    fragmentShader:'varying float vE;varying float vD;void main(){'+
+      'vec2 c=gl_PointCoord-0.5;float d=length(c)*2.0;'+
+      'float a=smoothstep(1.0,0.05,d);'+
+      'vec3 silver=vec3(0.58,0.65,0.82);vec3 deep=vec3(0.16,0.24,0.52);'+
+      'vec3 orange=vec3(1.0,0.42,0.10);vec3 white=vec3(1.0,0.96,0.88);'+
+      'vec3 col=mix(silver,deep,vD*0.85);'+                    // far = dimmer/bluer
+      'col=mix(col,orange,smoothstep(0.08,0.55,vE));'+
+      'col=mix(col,white,smoothstep(0.6,1.0,vE));'+
+      'float bright=(0.62-vD*0.36)+vE*0.72;'+
+      'gl_FragColor=vec4(col*bright,a*(0.20+vE*0.34)*(1.0-vD*0.45));}'});
+  points=new THREE.Points(geo,mat);points.frustumCulled=false;points.renderOrder=2;scene.add(points);
+
+  /* field lines (3D) */
+  lineGeo=new THREE.BufferGeometry();
+  linePos=new THREE.BufferAttribute(new Float32Array(MAXSEG*2*3),3);
+  lineCol=new THREE.BufferAttribute(new Float32Array(MAXSEG*2*3),3);
+  lineBase=new Float32Array(MAXSEG*2*4);
+  lineGeo.setAttribute('position',linePos);lineGeo.setAttribute('color',lineCol);
+  var lines=new THREE.LineSegments(lineGeo,new THREE.LineBasicMaterial({vertexColors:true,
+    transparent:true,opacity:0.9,blending:THREE.AdditiveBlending,depthWrite:false,depthTest:false}));
+  lines.frustumCulled=false;lines.renderOrder=1;scene.add(lines);
+
+  /* pole cores, tilted dipole tori, shock rings + shells */
+  for(var k=0;k<14;k++){var sp2=new THREE.Sprite(new THREE.SpriteMaterial({map:spriteTex,
+    transparent:true,blending:THREE.AdditiveBlending,depthWrite:false,depthTest:false,opacity:0}));
+    sp2.renderOrder=4;scene.add(sp2);poleSprites.push(sp2);}
+  for(var t2=0;t2<24;t2++){var tor=new THREE.Mesh(new THREE.TorusGeometry(1,0.012,8,90),
+    new THREE.MeshBasicMaterial({color:0xff8a4d,transparent:true,opacity:0,
+      blending:THREE.AdditiveBlending,depthWrite:false,depthTest:false}));
+    tor.renderOrder=3;tor.visible=false;scene.add(tor);torusPool.push(tor);}
+  for(var m=0;m<10;m++){var ring=new THREE.Mesh(new THREE.TorusGeometry(1,0.02,8,90),
+    new THREE.MeshBasicMaterial({color:0xff8a4d,transparent:true,opacity:0,
+      blending:THREE.AdditiveBlending,depthWrite:false,depthTest:false}));
+    ring.renderOrder=4;ring.visible=false;scene.add(ring);ringPool.push(ring);}
+  for(var m2=0;m2<6;m2++){var shell=new THREE.Mesh(
+    new THREE.SphereGeometry(1,24,16),
+    new THREE.MeshBasicMaterial({color:0xffa060,wireframe:true,transparent:true,opacity:0,
+      blending:THREE.AdditiveBlending,depthWrite:false,depthTest:false}));
+    shell.renderOrder=4;shell.visible=false;scene.add(shell);shellPool.push(shell);}
+}
+var threeOK=typeof THREE!=='undefined';
+if(threeOK){try{initThree();}catch(e){threeOK=false;}}
+if(!threeOK){var fb=document.getElementById('fallback');fb.style.display='block';
+  fb.textContent='Three.js could not load (needs internet) — running in simple 2D mode. Multi-touch still works.';}
+
+/* screen -> world point on plane z = targetZ (true unprojection) */
+var _v=null;
+function screenToWorld(cx,cy,targetZ){
+  if(!threeOK)return{x:(cx/W*2-1)*HALF_H*A,y:-(cy/H*2-1)*HALF_H,z:targetZ};
+  if(!_v)_v=new THREE.Vector3();
+  _v.set(cx/W*2-1,-(cy/H*2-1),0.5).unproject(camera);
+  var dir=_v.sub(camera.position).normalize();
+  var t=(targetZ-camera.position.z)/dir.z;
+  return{x:camera.position.x+dir.x*t,y:camera.position.y+dir.y*t,z:targetZ};
+}
+
+/* ---------- 2D fallback ---------- */
+var ctx2d=threeOK?null:canvas.getContext('2d');
+function draw2D(){canvas.width=W*DPR;canvas.height=H*DPR;ctx2d.setTransform(DPR,0,0,DPR,0,0);
+  ctx2d.fillStyle='rgba(3,4,10,0.35)';ctx2d.fillRect(0,0,W,H);
+  for(var j=0;j<N;j+=2){var e=en[j];
+    ctx2d.fillStyle=e>0.4?'rgba(255,120,50,.9)':'rgba(190,205,235,.75)';
+    ctx2d.fillRect((px[j]/(HALF_H*A)+1)/2*W,(1-py[j]/HALF_H)/2*H,1.8,1.8);}}
+
+/* ---------- effects ---------- */
+function explode(x,y,z,power){
+  for(var j=0;j<N;j++){var dx=px[j]-x,dy=py[j]-y,dz=pz[j]-z;
+    var d=Math.sqrt(dx*dx+dy*dy+dz*dz)+1e-4;
+    var f=Math.exp(-d/300)*(260+power*900);          // spherical 3D burst
+    vx[j]+=dx/d*f;vy[j]+=dy/d*f;vz[j]+=dz/d*f;
+    if(d<380)en[j]=Math.min(1,en[j]+(1-d/380)*(0.5+power));}
+  rings.push({x:x,y:y,z:z,r:14,max:260+power*420,a:0.95,shell:true});
+  dollyT=Math.min(90,dollyT+34+power*46);              // camera punch-back
+  zap(power);}
+function pulse(x,y,z,big){pulses.push({x:x,y:y,z:z,r:8,speed:big?720:470,amp:big?2.4:1.0});
+  rings.push({x:x,y:y,z:z,r:10,max:big?620:320,a:big?1:0.7,shell:false});}
+
+/* ---------- input: multi-touch 3D poles ---------- */
+var twoPrev=null;
+canvas.addEventListener('pointerdown',function(e){
+  try{canvas.setPointerCapture(e.pointerId);}catch(err){}
+  var z=POLE_Z[poleSeq%POLE_Z.length];
+  var w=screenToWorld(e.clientX,e.clientY,z),now=performance.now();
+  if(now-lastTap.t<320&&Math.hypot(w.x-lastTap.x,w.y-lastTap.y)<110){
+    pulse(w.x,w.y,w.z,true);setStatus('Shockwave');lastTap.t=0;}
+  else{lastTap={t:now,x:w.x,y:w.y};pulse(w.x,w.y,w.z,false);}
+  poles.set(e.pointerId,{x:w.x,y:w.y,z:z,vx:0,vy:0,vz:0,t0:now,charge:0,
+    color:POLE_COLORS[poleSeq%POLE_COLORS.length],type:e.pointerType,
+    sx:e.clientX,sy:e.clientY});
+  poleSeq++;
+  if(poles.size===2){var a=[...poles.values()];
+    pinchBase={d:Math.hypot(a[0].sx-a[1].sx,a[0].sy-a[1].sy),f:fieldStrength};
+    twoPrev={cx:(a[0].sx+a[1].sx)/2,cy:(a[0].sy+a[1].sy)/2,
+             d:pinchBase.d};}
+  setStatus(poles.size>1?poles.size+' poles — 3D field web':'Pole active — hold to charge');
+  e.preventDefault();});
+canvas.addEventListener('pointermove',function(e){
+  var p=poles.get(e.pointerId);
+  if(!p){ // hover parallax (mouse, no button)
+    if(e.pointerType==='mouse'){orbitAzT=(e.clientX/W-0.5)*0.55;
+      orbitPolT=(e.clientY/H-0.5)*0.34;}
+    return;}
+  var w=screenToWorld(e.clientX,e.clientY,p.z);
+  p.vx=p.vx*0.6+(w.x-p.x)*7;p.vy=p.vy*0.6+(w.y-p.y)*7;
+  p.x=w.x;p.y=w.y;p.sx=e.clientX;p.sy=e.clientY;
+  if(poles.size===2&&pinchBase&&twoPrev){var a=[...poles.values()];
+    var d=Math.hypot(a[0].sx-a[1].sx,a[0].sy-a[1].sy);
+    var cx=(a[0].sx+a[1].sx)/2,cy=(a[0].sy+a[1].sy)/2;
+    var dDist=Math.abs(d-twoPrev.d),dCent=Math.hypot(cx-twoPrev.cx,cy-twoPrev.cy);
+    if(dCent>dDist*1.6&&dCent>1.5){          // two-finger drag = orbit
+      orbitAzT=Math.max(-1.15,Math.min(1.15,orbitAzT-(cx-twoPrev.cx)*0.004));
+      orbitPolT=Math.max(-0.75,Math.min(0.75,orbitPolT-(cy-twoPrev.cy)*0.003));
+      setStatus('Orbiting camera');}
+    else{fieldStrength=Math.max(0.4,Math.min(2.4,
+      pinchBase.f*d/Math.max(pinchBase.d,24)));
+      setStatus('Field strength '+fieldStrength.toFixed(1)+'x');}
+    twoPrev={cx:cx,cy:cy,d:d};}
+  e.preventDefault();});
+function endPointer(e){var p=poles.get(e.pointerId);if(!p)return;poles.delete(e.pointerId);
+  if(p.charge>0.12){explode(p.x,p.y,p.z,Math.min(1,p.charge));setStatus('3D explosion');}
+  if(poles.size<2){pinchBase=null;twoPrev=null;}
+  if(poles.size===0&&!camOn)setStatus('Idle 3D field');}
+canvas.addEventListener('pointerup',endPointer);
+canvas.addEventListener('pointercancel',endPointer);
+addEventListener('contextmenu',function(e){e.preventDefault();});
+
+/* device tilt parallax + shake (permission via Sound button) */
+addEventListener('deviceorientation',function(e){
+  if(!tiltOn||e.gamma===null)return;
+  tiltAz=Math.max(-0.6,Math.min(0.6,e.gamma*0.011));
+  tiltPol=Math.max(-0.4,Math.min(0.4,(e.beta-42)*0.008));});
+var lastAcc=0;
+addEventListener('devicemotion',function(e){var a=e.accelerationIncludingGravity;if(!a)return;
+  var m=Math.abs(a.x||0)+Math.abs(a.y||0)+Math.abs(a.z||0);
+  if(Math.abs(m-lastAcc)>26){explode(0,0,0,0.7);setStatus('Shake scatter');}lastAcc=m;});
+
+/* ---------- 3D physics ---------- */
+function arcPoint(p,q,bulge,t,out){ // quadratic bezier in 3D, bulge toward camera
+  var mx=(p.x+q.x)/2,my=(p.y+q.y)/2,mz=(p.z+q.z)/2+bulge;
+  var u=1-t;
+  out.x=u*u*p.x+2*u*t*mx+t*t*q.x;
+  out.y=u*u*p.y+2*u*t*my+t*t*q.y;
+  out.z=u*u*p.z+2*u*t*mz+t*t*q.z;
+  return out;}
+var _ap={x:0,y:0,z:0};
+function step(dt,time){
+  var poleArr=[...poles.values()];
+  poleArr.forEach(function(p){p.charge=Math.min(1.4,p.charge+dt*0.55);});
+  var attractors=poleArr.map(function(p){return{x:p.x,y:p.y,z:p.z,
+    vx:p.vx,vy:p.vy,s:(1.5+p.charge*2.2)*fieldStrength,charge:p.charge};});
+  if(attractors.length>=3){var cx=0,cy=0,cz=0;
+    attractors.forEach(function(a){cx+=a.x;cy+=a.y;cz+=a.z;});
+    var n=attractors.length;
+    attractors.push({x:cx/n,y:cy/n,z:cz/n,vx:0,vy:0,s:0.8*fieldStrength,charge:0});}
+  if(!attractors.length&&!hands.length){ // idle 3D dipole, orbiting in depth
+    var ia=time*0.4;
+    attractors.push({x:Math.cos(ia)*HALF_H*A*0.42,y:Math.sin(time*0.53)*105,
+      z:Math.sin(ia)*150,vx:0,vy:0,s:1.0,charge:0});
+    attractors.push({x:-Math.cos(ia)*HALF_H*A*0.42,y:-Math.sin(time*0.53)*105,
+      z:-Math.sin(ia)*150,vx:0,vy:0,s:1.0,charge:0});}
+  var handPts=[];
+  hands.forEach(function(h){h.pts.forEach(function(pt,idx){
+    handPts.push({x:pt.x,y:pt.y,z:pt.z,
+      s:[4,8,12,16,20].indexOf(idx)>=0?2.6:1.1});});});
+  var pairs=[];
+  for(var a2=0;a2<poleArr.length;a2++)for(var b2=a2+1;b2<poleArr.length;b2++)
+    pairs.push([poleArr[a2],poleArr[b2]]);
+  var maxX=HALF_H*A*1.25,maxY=HALF_H*1.2;
+  for(var j=0;j<N;j++){
+    var x=px[j],y=py[j],z=pz[j],fx=0,fy=0,fz=0;
+    for(var k=0;k<attractors.length;k++){var a=attractors[k];
+      var dx=a.x-x,dy=a.y-y,dz=a.z-z;
+      var d2=dx*dx+dy*dy+dz*dz,d=Math.sqrt(d2)+1e-4;
+      var pull=a.s*52000/(d2+9000); if(pull>3800)pull=3800;
+      // tangential orbit in 3D: cross(radial, tilted axis)
+      var ax=0.35,ay=1,az=0.55,al=1.18;ax/=al;ay/=al;az/=al;
+      var rx=dx/d,ry=dy/d,rz=dz/d;
+      var tx=ry*az-rz*ay,ty=rz*ax-rx*az,tz=rx*ay-ry*ax;
+      var swirl=pull*0.9;
+      fx+=rx*pull+tx*swirl; fy+=ry*pull+ty*swirl; fz+=rz*pull+tz*swirl;
+      if(d<150){fx+=a.vx*dt*900;fy+=a.vy*dt*900;}        // fling
+      if(a.charge>0.25&&d<140){vx[j]*=0.88;vy[j]*=0.88;vz[j]*=0.88;}
+    }
+    // helical streams along 3D arcs between poles
+    if(pairs.length&&seed[j]<0.45){
+      var pr=pairs[j%pairs.length];
+      var tt=(seed[j]*7.13+time*0.16)%1;
+      arcPoint(pr[0],pr[1],130,tt,_ap);
+      // helix offset around arc point
+      var ha=seed[j]*40+time*5.2,hr=16+22*Math.sin(tt*Math.PI);
+      var hx2=_ap.x+Math.cos(ha)*hr,hy2=_ap.y+Math.sin(ha)*hr*0.7,
+          hz2=_ap.z+Math.sin(ha)*hr;
+      var sx2=hx2-x,sy2=hy2-y,sz2=hz2-z,sd=Math.sqrt(sx2*sx2+sy2*sy2+sz2*sz2)+1e-4;
+      var sf=Math.min(2600,sd*9)*fieldStrength;
+      fx+=sx2/sd*sf;fy+=sy2/sd*sf;fz+=sz2/sd*sf;
+      if(sd<60)en[j]=Math.min(1,en[j]+dt*0.8);
+    }
+    if(handPts.length){var hp=handPts[j%handPts.length];
+      var hx=hp.x-x,hy=hp.y-y,hz=hp.z-z;
+      var hd=Math.sqrt(hx*hx+hy*hy+hz*hz)+1e-4;
+      var spring=Math.min(7000,hd*26)*hp.s;
+      fx+=hx/hd*spring;fy+=hy/hd*spring;fz+=hz/hd*spring;
+      // swirl around hand point in 3D
+      fx+=(-hz/hd)*spring*0.18;fz+=(hx/hd)*spring*0.18;
+      if(hd<26)en[j]=Math.min(1,en[j]+dt*2.2);}
+    for(var q=pulses.length-1;q>=0;q--){var pu=pulses[q];
+      var pdx=x-pu.x,pdy=y-pu.y,pdz=z-pu.z;
+      var pd=Math.sqrt(pdx*pdx+pdy*pdy+pdz*pdz)+1e-4;
+      var band=Math.exp(-Math.pow(pd-pu.r,2)/2600)*pu.amp*1900;
+      fx+=pdx/pd*band;fy+=pdy/pd*band;fz+=pdz/pd*band;
+      if(band>160)en[j]=Math.min(1,en[j]+dt*3);}
+    fx+=-x*2.4+(Math.random()-0.5)*150;
+    fy+=-y*3.2+(Math.random()-0.5)*150;
+    fz+=-z*3.4+(Math.random()-0.5)*150;
+    var damp=Math.pow(0.90,dt*60);
+    vx[j]=(vx[j]+fx*dt)*damp;vy[j]=(vy[j]+fy*dt)*damp;vz[j]=(vz[j]+fz*dt)*damp;
+    var sp=Math.sqrt(vx[j]*vx[j]+vy[j]*vy[j]+vz[j]*vz[j]);
+    if(sp>1150){var sc=1150/sp;vx[j]*=sc;vy[j]*=sc;vz[j]*=sc;sp=1150;}
+    px[j]+=vx[j]*dt;py[j]+=vy[j]*dt;pz[j]+=vz[j]*dt;
+    if(px[j]>maxX)px[j]=maxX;if(px[j]<-maxX)px[j]=-maxX;
+    if(py[j]>maxY)py[j]=maxY;if(py[j]<-maxY)py[j]=-maxY;
+    if(pz[j]>300)pz[j]=300;if(pz[j]<-340)pz[j]=-340;
+    en[j]=Math.max(0,en[j]-dt*0.8)+Math.min(0.10,sp*dt*0.00028);
+    if(en[j]>1)en[j]=1;
+  }
+  for(var q2=pulses.length-1;q2>=0;q2--){pulses[q2].r+=pulses[q2].speed*dt;
+    if(pulses[q2].r>760)pulses.splice(q2,1);}
+  if(soundOn&&humGain){var tot=0;poleArr.forEach(function(p){tot+=p.charge;});
+    humGain.gain.value=Math.min(0.12,0.015+tot*0.05+(hands.length?0.03:0));
+    humOsc.frequency.value=52+tot*26;}
+}
+
+/* ---------- 3D field lines ---------- */
+var segCount=0;
+function pushSeg(x1,y1,z1,x2,y2,z2,r,g,b,phase){if(segCount>=MAXSEG)return;var o=segCount*2;
+  linePos.array[o*3]=x1;linePos.array[o*3+1]=y1;linePos.array[o*3+2]=z1;
+  linePos.array[o*3+3]=x2;linePos.array[o*3+4]=y2;linePos.array[o*3+5]=z2;
+  lineBase[o*4]=r;lineBase[o*4+1]=g;lineBase[o*4+2]=b;lineBase[o*4+3]=phase;
+  lineBase[o*4+4]=r;lineBase[o*4+5]=g;lineBase[o*4+6]=b;lineBase[o*4+7]=phase;
+  segCount++;}
+function hexRGB(h){return[((h>>16)&255)/255,((h>>8)&255)/255,(h&255)/255];}
+function arc3(p,q,bulge,r,g,b,phase){
+  var steps=40,prev=null,pt={x:0,y:0,z:0};
+  for(var s=0;s<=steps;s++){var t=s/steps;arcPoint(p,q,bulge,t,pt);
+    if(prev)pushSeg(prev[0],prev[1],prev[2],pt.x,pt.y,pt.z,r,g,b,phase+t*2.2);
+    prev=[pt.x,pt.y,pt.z];}}
+function buildLines(time){
+  segCount=0;var arr=[...poles.values()];
+  // tilted dipole loops in 3D around each pole
+  arr.forEach(function(p,pi){var c=hexRGB(p.color);
+    for(var l=0;l<6;l++){
+      var tilt=l*Math.PI/3+time*0.35, spin=time*0.5+pi;
+      // ellipse basis vectors, tilted out of screen plane
+      var ux=Math.cos(spin),uy=Math.sin(spin)*0.4,uz=Math.sin(spin)*0.9;
+      var ul=Math.hypot(ux,uy,uz);ux/=ul;uy/=ul;uz/=ul;
+      var vx2=-Math.sin(tilt)*0.6,vy2=Math.cos(tilt),vz2=Math.sin(tilt);
+      var vl=Math.hypot(vx2,vy2,vz2);vx2/=vl;vy2/=vl;vz2/=vl;
+      var rad=44+14*Math.sin(time*2+l)+p.charge*16,prev=null;
+      for(var s=0;s<=36;s++){var t=s/36*Math.PI*2;
+        var ex=Math.cos(t)*rad*1.9,ey=Math.sin(t)*rad;
+        var qx=p.x+ux*ex+vx2*ey,qy=p.y+uy*ex+vy2*ey,qz=p.z+uz*ex+vz2*ey;
+        if(prev)pushSeg(prev[0],prev[1],prev[2],qx,qy,qz,
+          c[0]*0.85,c[1]*0.85,c[2]*0.85,s/36*2+pi);
+        prev=[qx,qy,qz];}}});
+  // true 3D arcs between pole pairs (bulge toward/away camera)
+  for(var a=0;a<arr.length;a++)for(var b=a+1;b<arr.length;b++){
+    var p=arr[a],q=arr[b];
+    var d=Math.hypot(p.x-q.x,p.y-q.y,p.z-q.z);
+    var ca=hexRGB(p.color),cb=hexRGB(q.color);
+    var bright=Math.max(0.35,Math.min(1.7,1.5-d/420));
+    var bulge=Math.min(190,d*0.5)*(d<150?0.3:1);
+    arc3(p,q,bulge,(ca[0]+cb[0])/2*bright,(ca[1]+cb[1])/2*bright,
+      (ca[2]+cb[2])/2*bright,time*0.7+a+b);
+    arc3(p,q,-bulge*0.7,(ca[0]+cb[0])/2*bright*0.65,(ca[1]+cb[1])/2*bright*0.65,
+      (ca[2]+cb[2])/2*bright*0.65,time*0.7+1+a);
+    arc3(p,q,bulge*0.35,(ca[0]+cb[0])/2*bright*0.5,(ca[1]+cb[1])/2*bright*0.5,
+      (ca[2]+cb[2])/2*bright*0.5,time*0.7+2+b);
+    if(d<170){var prev=[p.x,p.y,p.z];       // lightning snap in 3D
+      for(var s2=1;s2<=14;s2++){var t2=s2/14,jit=s2<14?22:0;
+        var jx=p.x+(q.x-p.x)*t2+(Math.random()-0.5)*jit;
+        var jy=p.y+(q.y-p.y)*t2+(Math.random()-0.5)*jit;
+        var jz=p.z+(q.z-p.z)*t2+(Math.random()-0.5)*jit;
+        pushSeg(prev[0],prev[1],prev[2],jx,jy,jz,1,0.85,0.6,time*3+s2);
+        prev=[jx,jy,jz];}}}
+  // hand skeleton in 3D
+  var LINKS=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
+    [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+  hands.forEach(function(h){LINKS.forEach(function(L){
+    var p1=h.pts[L[0]],p2=h.pts[L[1]];
+    pushSeg(p1.x,p1.y,p1.z,p2.x,p2.y,p2.z,1,0.5,0.22,time);});});
+  if(hands.length===2){var p0=hands[0].pts[9],p1=hands[1].pts[9];
+    arc3(p0,p1,120,1,0.55,0.25,time);arc3(p0,p1,-90,1,0.55,0.25,time+1);}
+  for(var v=0;v<segCount*2;v++){var ph=lineBase[v*4+3];
+    var flow=0.35+0.65*Math.pow(0.5+0.5*Math.sin(time*4-ph*3.1),2);
+    lineCol.array[v*3]=lineBase[v*4]*flow;
+    lineCol.array[v*3+1]=lineBase[v*4+1]*flow;
+    lineCol.array[v*3+2]=lineBase[v*4+2]*flow;}
+  lineGeo.setDrawRange(0,segCount*2);
+  linePos.needsUpdate=true;lineCol.needsUpdate=true;
+}
+
+/* ---------- render loop + orbiting camera ---------- */
+var last=performance.now();
+function frame(now){requestAnimationFrame(frame);
+  var dt=Math.min(0.033,(now-last)/1000);last=now;var time=now/1000;
+  step(dt,time);
+  if(!threeOK){draw2D();return;}
+  // camera: idle orbit + pointer/tilt parallax + dolly punch
+  var arr=[...poles.values()];
+  var centX=0,centY=0;
+  if(arr.length){arr.forEach(function(p){centX+=p.sx;centY+=p.sy;});
+    centX=centX/arr.length/W-0.5;centY=centY/arr.length/H-0.5;}
+  var chargeTot=0;arr.forEach(function(p){chargeTot+=p.charge;});
+  dollyT*=Math.pow(0.12,dt);                       // dolly decays back
+  var targetAz=Math.sin(time*0.22)*0.34+orbitAzT+centX*0.5+tiltAz;
+  var targetPol=Math.sin(time*0.17)*0.16+orbitPolT+centY*0.36+tiltPol;
+  orbitAz+=(targetAz-orbitAz)*Math.min(1,dt*3.2);
+  orbitPol+=(targetPol-orbitPol)*Math.min(1,dt*3.2);
+  dolly+=(dollyT-chargeTot*22-dolly)*Math.min(1,dt*4.5); // push-in while charging
+  var R=CAM_R+dolly;
+  camera.position.set(
+    Math.sin(orbitAz)*Math.cos(orbitPol)*R,
+    Math.sin(orbitPol)*R+36,
+    Math.cos(orbitAz)*Math.cos(orbitPol)*R);
+  camera.lookAt(0,0,0);
+  for(var j=0;j<N;j++){posAttr.array[j*3]=px[j];
+    posAttr.array[j*3+1]=py[j];posAttr.array[j*3+2]=pz[j];}
+  posAttr.needsUpdate=true;enAttr.needsUpdate=true;
+  buildLines(time);
+  // pole cores (sprites scale with depth automatically)
+  poleSprites.forEach(function(sp,idx){
+    if(idx<arr.length){var p=arr[idx];sp.position.set(p.x,p.y,p.z);
+      var s=58+p.charge*74+14*Math.sin(time*7+idx);sp.scale.set(s,s,1);
+      sp.material.color.setHex(p.color);sp.material.opacity=0.62;}
+    else if(idx-arr.length<hands.length){
+      var palm=hands[idx-arr.length].pts[9];
+      sp.position.set(palm.x,palm.y,palm.z);
+      var s2=150+handCharge*180;sp.scale.set(s2,s2,1);
+      sp.material.color.setHex(0xff6a30);sp.material.opacity=0.55;}
+    else sp.material.opacity=0;});
+  // tilted dipole tori around poles (clearly 3D rings)
+  torusPool.forEach(function(tor,idx){
+    var pi=Math.floor(idx/3),ri=idx%3;
+    if(pi<arr.length){var p=arr[pi];tor.visible=true;
+      tor.position.set(p.x,p.y,p.z);
+      var rad=52+ri*26+p.charge*22;
+      tor.scale.set(rad,rad,rad);
+      tor.rotation.set(time*(0.7+ri*0.35)+ri*1.05,
+                       time*(0.55+ri*0.28)+pi,ri*0.7);
+      tor.material.color.setHex(p.color);
+      tor.material.opacity=0.5-ri*0.12;}
+    else tor.visible=false;});
+  // shock rings (torus facing camera) + explosion shells (wire sphere)
+  var shellIdx=0;
+  ringPool.forEach(function(ring,idx){
+    if(idx<rings.length){var r=rings[idx];
+      ring.visible=true;ring.position.set(r.x,r.y,r.z);
+      ring.scale.set(r.r,r.r,r.r);ring.lookAt(camera.position);
+      ring.material.opacity=Math.max(0,r.a)*0.85;}
+    else ring.visible=false;});
+  shellPool.forEach(function(shell){
+    var found=null;
+    for(var ri2=shellIdx;ri2<rings.length;ri2++)
+      if(rings[ri2].shell){found=rings[ri2];shellIdx=ri2+1;break;}
+    if(found){shell.visible=true;shell.position.set(found.x,found.y,found.z);
+      shell.scale.set(found.r*0.8,found.r*0.8,found.r*0.8);
+      shell.rotation.y=time*1.4;shell.rotation.x=time*0.9;
+      shell.material.opacity=Math.max(0,found.a)*0.4;}
+    else shell.visible=false;});
+  rings.forEach(function(r){r.r+=dt*560;r.a-=dt*1.25;});
+  rings=rings.filter(function(r){return r.a>0&&r.r<r.max+160;});
+  renderer.clearDepth();renderer.render(scene,camera);
+}
+requestAnimationFrame(frame);
+addEventListener('resize',function(){W=innerWidth;H=innerHeight;A=W/H;
+  if(threeOK){renderer.setSize(W,H);camera.aspect=A;camera.updateProjectionMatrix();
+    points.material.uniforms.uScale.value=H*DPR;}});
+
+/* ---------- hand tracking (MediaPipe, landmarks mapped in 3D) ---------- */
+var camBtn=document.getElementById('camBtn'),video=document.getElementById('cam');
+function loadScript(src){return new Promise(function(res,rej){
+  var s=document.createElement('script');s.src=src;s.onload=res;s.onerror=rej;
+  document.head.appendChild(s);});}
+function fingerUp(pts,tip,pip){var w=pts[0];
+  return Math.hypot(pts[tip].x-w.x,pts[tip].y-w.y)>
+         Math.hypot(pts[pip].x-w.x,pts[pip].y-w.y)*1.12;}
+camBtn.addEventListener('click',function(){
+  if(camOn)return;camBtn.textContent='Starting camera…';
+  setStatus('Loading hand tracking');
+  loadScript('https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js').then(function(){
+    return navigator.mediaDevices.getUserMedia(
+      {video:{width:640,height:480,facingMode:'user'}});
+  }).then(function(stream){
+    video.srcObject=stream;video.style.display='block';video.play();camOn=true;
+    camBtn.textContent='✋ Hand control on';camBtn.classList.add('on');
+    document.getElementById('chips').innerHTML=
+      '<span class="chip"><b>Open palm</b> metal forms your 3D hand</span>'+
+      '<span class="chip"><b>Move hand closer</b> particles grow</span>'+
+      '<span class="chip"><b>Fist</b> charge &middot; <b>open</b> explode</span>'+
+      '<span class="chip"><b>Point</b> beam &middot; <b>pinch</b> cluster</span>'+
+      '<span class="chip"><b>Two hands</b> 3D field bridge</span>'+
+      '<span class="chip"><b>Touch</b> still adds poles</span>';
+    setStatus('Show your hand');
+    var mp=new Hands({locateFile:function(f){
+      return 'https://cdn.jsdelivr.net/npm/@mediapipe/hands/'+f;}});
+    mp.setOptions({maxNumHands:2,modelComplexity:1,
+      minDetectionConfidence:0.6,minTrackingConfidence:0.5});
+    mp.onResults(function(res){
+      hands=(res.multiHandLandmarks||[]).map(function(lm){
+        return{pts:lm.map(function(p){
+          return{x:((1-p.x)*2-1)*HALF_H*A*0.92,
+                 y:-((p.y*2-1))*HALF_H*0.92,
+                 z:Math.max(-170,Math.min(190,-(p.z||0)*620))}; // landmark depth
+        })};});
+      if(!hands.length){setStatus('Show your hand');return;}
+      var pts=hands[0].pts;
+      var up=[fingerUp(pts,8,6),fingerUp(pts,12,10),
+              fingerUp(pts,16,14),fingerUp(pts,20,18)].filter(Boolean).length;
+      var pinch=Math.hypot(pts[4].x-pts[8].x,pts[4].y-pts[8].y)<46;
+      if(up===0){wasFist=true;handCharge=Math.min(1.4,handCharge+0.03);
+        setStatus('Charging… open to explode');}
+      else if(wasFist&&up>=3){
+        explode(pts[9].x,pts[9].y,pts[9].z,Math.min(1,0.35+handCharge));
+        handCharge=0;wasFist=false;setStatus('3D explosion');}
+      else setStatus(pinch?'Pinch cluster':up===1?'Point beam':
+        'Metal follows your hand in 3D');
+    });
+    (function pump(){if(!camOn)return;
+      mp.send({image:video}).then(function(){requestAnimationFrame(pump);})
+        .catch(function(){requestAnimationFrame(pump);});})();
+  }).catch(function(err){camBtn.textContent='✋ Allow camera for hand control';
+    setStatus('Camera unavailable — touch mode');
+    var fb=document.getElementById('fallback');fb.style.display='block';
+    fb.textContent='Camera/hand-tracking could not start ('+(err&&err.name||'error')+
+      '). It needs internet + camera permission + a secure page (https or localhost). '+
+      'Multi-touch 3D mode works fully.';});
+});
+document.getElementById('soundBtn').addEventListener('click',function(){
+  soundOn=!soundOn;tiltOn=soundOn;initAudio();
+  if(AC&&AC.state==='suspended')AC.resume();
+  if(!soundOn&&humGain)humGain.gain.value=0;
+  if(!tiltOn){tiltAz=0;tiltPol=0;}
+  this.textContent=soundOn?'🔊 Sound + tilt on':'🔇 Sound + tilt off';
+  this.classList.toggle('on',soundOn);
+  if(window.DeviceMotionEvent&&
+     typeof DeviceMotionEvent.requestPermission==='function')
+    DeviceMotionEvent.requestPermission().catch(function(){});
+  if(window.DeviceOrientationEvent&&
+     typeof DeviceOrientationEvent.requestPermission==='function')
+    DeviceOrientationEvent.requestPermission().catch(function(){});
+});
+window.__magneto={get poles(){return poles.size;},particles:N,
+  get fieldStrength(){return fieldStrength;},three:threeOK,
+  get cameraAz(){return orbitAz;}};
+})();
+</script>
+</body>
+</html>
