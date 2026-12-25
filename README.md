@@ -1,10 +1,18 @@
-# TouchParticles 🧲
+# TouchParticles
+
+▶ **Live:** https://thirteenhere.github.io/TouchParticles/
+
+Magnetic 3D multi-touch particle powers.
+
+Made with ❤️ by Thirtéèn
+
+---
 
 **Magnetic Field 3D — Multi-Touch Particle Powers**
 
 A single-page interactive experiment: thousands of glowing metal particles in real 3D space, controlled by your fingers — or your hand through the webcam.
 
-▶️ **Live demo:** https://paruiparuigautam77.github.io/TouchParticles/
+▶️ **Live demo:** https://thirteenhere.github.io/TouchParticles/
 
 ## Controls
 
